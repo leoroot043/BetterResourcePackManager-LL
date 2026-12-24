@@ -4,24 +4,8 @@
 
 #include <atomic>
 
-// ============================================================================
-// Internal Minecraft Client Hooks (LeviLamina 26.60.x SDK)
-// ----------------------------------------------------------------------------
-// Mapped from the subsystems patched by BetterResourcePackManager:
-//   1. SettingsScreenController::_handleMenuExitButton  (allow pack changes on exit)
-//   2. ResourcePackManager::_composeFullStack           (preserve/merge global stack)
-//   3. MinecraftGame::_onActiveResourcePacksChanged     (trigger live reload)
-//   4. MinecraftGame::isInEDUMultiplayerSession         (unlock global packs tab)
-//
-// Because internal MC header signatures can vary slightly between 26.60.x minor
-// SDK drops, hooks are guarded by BRPM_ENABLE_GAME_HOOKS (set via
-// `xmake f --enable_game_hooks=y`). Inspect the downloaded LeviLamina headers
-// in your local xmake package cache if any signature needs adjustment.
-// ============================================================================
-
 #if defined(BRPM_ENABLE_GAME_HOOKS) && BRPM_ENABLE_GAME_HOOKS
 #include "mc/client/game/MinecraftGame.h"
-#include "mc/client/gui/screens/controllers/SettingsScreenController.h"
 #include "mc/resources/ResourcePackManager.h"
 #endif
 
@@ -32,11 +16,14 @@ namespace {
 std::atomic<bool> gAllowInGameGlobalPacks{true};
 std::atomic<bool> gHotReloadOnExit{true};
 std::atomic<bool> gDebugLogging{false};
+std::atomic<bool> gReloading{false};
 ll::io::Logger*   gLogger = nullptr;
 
 #if defined(BRPM_ENABLE_GAME_HOOKS) && BRPM_ENABLE_GAME_HOOKS
 
-// 1. Allow global texture packs tab to remain accessible while in a world.
+std::atomic<MinecraftGame*>       gGame{nullptr};
+std::atomic<ResourcePackManager*> gPackManager{nullptr};
+
 LL_TYPE_INSTANCE_HOOK(
     ComposeFullStackHook,
     ll::memory::HookPriority::Normal,
@@ -44,25 +31,28 @@ LL_TYPE_INSTANCE_HOOK(
     &ResourcePackManager::_composeFullStack,
     void
 ) {
+    gPackManager.store(this, std::memory_order_release);
     if (gDebugLogging.load() && gLogger) {
-        gLogger->debug("[BRPM] ResourcePackManager::_composeFullStack called");
+        gLogger->debug("[BRPM] ResourcePackManager::_composeFullStack");
     }
     origin();
 }
 
-// 2. Intercept active resource pack changes to log/manage in-game reloads.
 LL_TYPE_INSTANCE_HOOK(
     ActivePacksChangedHook,
     ll::memory::HookPriority::Normal,
     MinecraftGame,
     &MinecraftGame::_onActiveResourcePacksChanged,
     void,
-    ResourcePackManager& manager
+    ::ResourcePackManager& mgr,
+    bool                   fullVanillaPackOnStack
 ) {
+    gGame.store(this, std::memory_order_release);
+    gPackManager.store(&mgr, std::memory_order_release);
     if (gDebugLogging.load() && gLogger) {
-        gLogger->debug("[BRPM] MinecraftGame::_onActiveResourcePacksChanged triggered");
+        gLogger->debug("[BRPM] _onActiveResourcePacksChanged (fullVanilla={})", fullVanillaPackOnStack);
     }
-    origin(manager);
+    origin(mgr, fullVanillaPackOnStack);
 }
 
 #endif // BRPM_ENABLE_GAME_HOOKS
@@ -78,12 +68,9 @@ void installHooks(Config const& config, ll::io::Logger& logger) {
 #if defined(BRPM_ENABLE_GAME_HOOKS) && BRPM_ENABLE_GAME_HOOKS
     ComposeFullStackHook::hook();
     ActivePacksChangedHook::hook();
-    logger.info("Installed BetterResourcePackManager game hooks.");
+    logger.info("Installed BetterResourcePackManager 26.60.14 hooks.");
 #else
-    logger.info(
-        "Core mod & F8 hotkey active. Rebuild with `--enable_game_hooks=y` after verifying "
-        "26.60.* SDK headers to activate internal ResourcePackManager / SettingsScreenController hooks."
-    );
+    logger.info("Core mod active (built without --enable_game_hooks=y).");
 #endif
 }
 
@@ -91,16 +78,35 @@ void uninstallHooks() {
 #if defined(BRPM_ENABLE_GAME_HOOKS) && BRPM_ENABLE_GAME_HOOKS
     ActivePacksChangedHook::unhook();
     ComposeFullStackHook::unhook();
+    gGame.store(nullptr, std::memory_order_release);
+    gPackManager.store(nullptr, std::memory_order_release);
 #endif
     gLogger = nullptr;
 }
 
 void requestInGamePackReload(IClientInstance& /*client*/) {
-    if (gLogger) {
-        gLogger->info("In-game resource pack reload requested (hotkey).");
+#if defined(BRPM_ENABLE_GAME_HOOKS) && BRPM_ENABLE_GAME_HOOKS
+    auto* game = gGame.load(std::memory_order_acquire);
+    auto* mgr  = gPackManager.load(std::memory_order_acquire);
+    if (!game || !mgr) {
+        if (gLogger) {
+            gLogger->warn("Reload skipped: MinecraftGame or ResourcePackManager not captured yet.");
+        }
+        return;
     }
-    // Wire directly to MinecraftGame::_onActiveResourcePacksChanged / ResourcePackManager
-    // once BRPM_ENABLE_GAME_HOOKS=1 is verified against your local 26.60.* SDK headers.
+    if (gReloading.exchange(true)) {
+        return;
+    }
+    if (gLogger) {
+        gLogger->info("Reloading active resource packs...");
+    }
+    game->$onActiveResourcePacksChanged(*mgr);
+    gReloading.store(false);
+#else
+    if (gLogger) {
+        gLogger->info("Reload hotkey pressed (enable --enable_game_hooks=y to reload packs).");
+    }
+#endif
 }
 
 } // namespace brpm::client_hooks
