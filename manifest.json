@@ -1,0 +1,8 @@
+{
+    "entry": "${modFile}",
+    "name": "${modName}",
+    "type": "native",
+    "version": "0.1.1",
+    "description": "Clean-room LeviLamina PC Client (26.60.x) port of BetterResourcePackManager with in-game indicator and mod-local error logging.",
+    "platform": "client"
+}
