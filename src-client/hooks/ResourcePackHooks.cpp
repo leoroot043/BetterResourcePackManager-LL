@@ -312,10 +312,6 @@ void showInGameMessage(IClientInstance& client, std::string const& message) {
     }
     try {
         auto gui = client.getGuiData();
-        if (!gui) {
-            ModLogger::getInstance().warn("In-game indicator skipped: GuiData is null.");
-            return;
-        }
         gui->displayClientMessage(message, std::nullopt, false);
     } catch (std::exception const& e) {
         ModLogger::getInstance().error(std::string("showInGameMessage() failed: ") + e.what());
