@@ -147,8 +147,37 @@ void requestInGamePackReload(IClientInstance& client) {
     }
     gReloading.store(false);
 #else
-    log.info("F8 pressed (game hooks disabled in this build).");
+    log.info("Hotkey pressed (game hooks disabled in this build).");
     showInGameMessage(client, "§a[BRPM] Mod loaded v0.1.1 (hooks disabled in build).");
+#endif
+}
+
+void triggerReloadDirect() {
+    auto& log = ModLogger::getInstance();
+
+#if defined(BRPM_ENABLE_GAME_HOOKS) && BRPM_ENABLE_GAME_HOOKS
+    auto* game = gGame.load(std::memory_order_acquire);
+    auto* mgr  = gPackManager.load(std::memory_order_acquire);
+    if (!game || !mgr) {
+        log.warn("Reload skipped (direct): MinecraftGame or ResourcePackManager pointer not captured yet.");
+        return;
+    }
+    if (gReloading.exchange(true)) {
+        log.warn("Reload already in progress; ignoring duplicate trigger.");
+        return;
+    }
+    try {
+        log.info("Reloading active resource packs (direct KeyInputEvent)...");
+        game->_onActiveResourcePacksChanged(*mgr, gLastFullVanilla.load(std::memory_order_acquire));
+        log.info("Resource pack reload completed (direct).");
+    } catch (std::exception const& e) {
+        log.error(std::string("Reload failed (direct): ") + e.what());
+    } catch (...) {
+        log.error("Reload failed (direct) with unknown exception.");
+    }
+    gReloading.store(false);
+#else
+    log.info("Hotkey pressed (direct, game hooks disabled in this build).");
 #endif
 }
 
