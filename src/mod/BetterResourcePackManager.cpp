@@ -9,6 +9,8 @@
 
 #if defined(BRPM_CLIENT_BUILD) && BRPM_CLIENT_BUILD
 #include "hooks/ResourcePackHooks.h"
+#include "ll/api/event/EventBus.h"
+#include "ll/api/event/input/KeyInputEvent.h"
 #include "ll/api/input/KeyRegistry.h"
 #endif
 
@@ -60,11 +62,13 @@ bool BetterResourcePackManager::enable() {
         }
 
 #if defined(BRPM_CLIENT_BUILD) && BRPM_CLIENT_BUILD
+        client_hooks::installHooks(mConfig);
+
         auto& registry  = ll::input::KeyRegistry::getInstance();
         auto& reloadKey = registry.getOrCreateKey("reload_packs", {mConfig.reloadHotkey});
         reloadKey.registerButtonDownHandler([this](FocusImpact, IClientInstance& client) {
             try {
-                ModLogger::getInstance().info("Reload hotkey pressed.");
+                ModLogger::getInstance().info("Reload hotkey pressed (KeyRegistry).");
                 client_hooks::requestInGamePackReload(client);
             } catch (std::exception const& e) {
                 ModLogger::getInstance().error(std::string("Hotkey handler exception: ") + e.what());
@@ -73,7 +77,22 @@ bool BetterResourcePackManager::enable() {
             }
         });
 
-        client_hooks::installHooks(mConfig);
+        ll::event::EventBus::getInstance().emplaceListener<ll::event::KeyInputEvent>(
+            [this](ll::event::KeyInputEvent& event) {
+                if (!event.isDown()) {
+                    return;
+                }
+                if (mConfig.debugLogging) {
+                    ModLogger::getInstance().info(
+                        "KeyInputEvent keyCode=" + std::to_string(event.keyCode())
+                    );
+                }
+                if (event.keyCode() == mConfig.reloadHotkey) {
+                    ModLogger::getInstance().info("Hotkey matched via KeyInputEvent!");
+                    client_hooks::triggerReloadDirect();
+                }
+            }
+        );
 #else
         log.warn("Built without client target_type; client hooks inactive.");
 #endif
