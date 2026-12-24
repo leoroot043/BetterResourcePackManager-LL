@@ -9,8 +9,6 @@
 
 #if defined(BRPM_CLIENT_BUILD) && BRPM_CLIENT_BUILD
 #include "hooks/ResourcePackHooks.h"
-#include "ll/api/event/EventBus.h"
-#include "ll/api/event/input/KeyInputEvent.h"
 #endif
 
 namespace brpm {
@@ -62,17 +60,6 @@ bool BetterResourcePackManager::enable() {
 
 #if defined(BRPM_CLIENT_BUILD) && BRPM_CLIENT_BUILD
         client_hooks::installHooks(mConfig);
-
-        // Optional fallback hotkey (0 = disabled, Settings menu is primary)
-        if (mConfig.reloadHotkey != 0) {
-            auto& bus = ll::event::EventBus::getInstance();
-            bus.emplaceListener<ll::event::KeyInputEvent>([this](ll::event::KeyInputEvent& ev) {
-                if (ev.getKeyCode() == mConfig.reloadHotkey) {
-                    client_hooks::triggerReloadDirect("optional hotkey");
-                }
-            });
-            log.info("Optional hotkey listener enabled for keyCode=" + std::to_string(mConfig.reloadHotkey) + ".");
-        }
 #else
         log.warn("Built without client target_type; client hooks inactive.");
 #endif
