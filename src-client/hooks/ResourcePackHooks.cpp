@@ -13,13 +13,8 @@
 #include "mc/resources/ResourcePackManager.h"
 #endif
 
-#if __has_include("mc/client/game/IClientInstance.h") && __has_include("mc/client/gui/GuiData.h")
 #include "mc/client/game/IClientInstance.h"
 #include "mc/client/gui/GuiData.h"
-#define BRPM_HAS_GUI_DATA 1
-#else
-#define BRPM_HAS_GUI_DATA 0
-#endif
 
 namespace brpm::client_hooks {
 
@@ -30,40 +25,21 @@ std::atomic<bool> gHotReloadOnExit{true};
 std::atomic<bool> gShowIndicator{true};
 std::atomic<bool> gDebugLogging{false};
 std::atomic<bool> gReloading{false};
+std::atomic<bool> gLastFullVanilla{true};
 
-#if BRPM_HAS_GUI_DATA
 void showInGameMessage(IClientInstance& client, std::string const& message) {
     if (!gShowIndicator.load()) {
         return;
     }
     try {
-        auto* gui = client.getGuiData();
-        if (!gui) {
-            ModLogger::getInstance().warn("In-game indicator skipped: GuiData is null.");
-            return;
-        }
-        if constexpr (requires(GuiData& g, std::string const& m) { g.displayClientMessage(m, std::nullopt, false); }) {
-            gui->displayClientMessage(message, std::nullopt, false);
-        } else if constexpr (requires(GuiData& g, std::string const& m) { g.displayClientMessage(m, std::nullopt); }) {
-            gui->displayClientMessage(message, std::nullopt);
-        } else if constexpr (requires(GuiData& g, std::string const& m) { g.displayClientMessage(m); }) {
-            gui->displayClientMessage(message);
-        } else if constexpr (requires(GuiData& g, std::string const& m) { g.showPopupNotice(m, ""); }) {
-            gui->showPopupNotice(message, "");
-        } else {
-            ModLogger::getInstance().warn("No matching GuiData message overload found at compile time.");
-        }
+        auto gui = client.getGuiData();
+        gui->displayClientMessage(message, std::nullopt, false);
     } catch (std::exception const& e) {
         ModLogger::getInstance().error(std::string("showInGameMessage() failed: ") + e.what());
     } catch (...) {
         ModLogger::getInstance().error("showInGameMessage() failed with unknown exception.");
     }
 }
-#else
-void showInGameMessage(IClientInstance&, std::string const&) {
-    ModLogger::getInstance().warn("GuiData headers unavailable in this build; in-game indicator skipped.");
-}
-#endif
 
 #if defined(BRPM_ENABLE_GAME_HOOKS) && BRPM_ENABLE_GAME_HOOKS
 
@@ -95,6 +71,7 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     gGame.store(this, std::memory_order_release);
     gPackManager.store(&mgr, std::memory_order_release);
+    gLastFullVanilla.store(fullVanillaPackOnStack, std::memory_order_release);
     if (gDebugLogging.load()) {
         ModLogger::getInstance().info(
             std::string("[Hook] _onActiveResourcePacksChanged (fullVanilla=") +
@@ -147,9 +124,8 @@ void requestInGamePackReload(IClientInstance& client) {
     auto* game = gGame.load(std::memory_order_acquire);
     auto* mgr  = gPackManager.load(std::memory_order_acquire);
     if (!game || !mgr) {
-        std::string msg = "§e[BRPM] Loaded v0.1.1 — waiting for pack manager (re-enter world or change a pack once).";
         log.warn("Reload skipped: MinecraftGame or ResourcePackManager pointer not captured yet.");
-        showInGameMessage(client, msg);
+        showInGameMessage(client, "§e[BRPM] Loaded v0.1.1 — waiting for pack manager (change a pack once or re-enter world).");
         return;
     }
     if (gReloading.exchange(true)) {
@@ -159,7 +135,7 @@ void requestInGamePackReload(IClientInstance& client) {
     try {
         log.info("Reloading active resource packs...");
         showInGameMessage(client, "§a[BRPM] Loaded v0.1.1 — Reloading resource packs...");
-        game->$onActiveResourcePacksChanged(*mgr);
+        game->_onActiveResourcePacksChanged(*mgr, gLastFullVanilla.load(std::memory_order_acquire));
         log.info("Resource pack reload completed.");
     } catch (std::exception const& e) {
         std::string err = std::string("Reload failed: ") + e.what();
