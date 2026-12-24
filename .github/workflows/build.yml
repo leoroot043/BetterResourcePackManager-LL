@@ -30,6 +30,16 @@ jobs:
           xmake repo -u
           xmake f -y -vD -p windows -a x64 -m release --target_type=client
 
+      - name: Inspect 26.60.14 Client Headers
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem "$env:LOCALAPPDATA\.xmake\packages\l\levilamina" -Recurse -Include MinecraftGame.h,ResourcePackManager.h,SettingsScreenController.h,GeneralSettingsScreenController.h
+          foreach ($f in $files) {
+            Write-Host "=== $($f.Name) ==="
+            Select-String -Path $f.FullName -Pattern "ActiveResourcePacks|_composeFullStack|_handleMenuExitButton|isInEDUMultiplayer|ReloadingResources|ResourcePackManager"
+          }
+
+
       - name: Build
         run: xmake -v
 
