@@ -30,20 +30,18 @@ jobs:
           xmake repo -u
           xmake f -y -vD -p windows -a x64 -m release --target_type=client
 
-      - name: Inspect Settings & Resource Pack Headers
+
+      - name: Inspect Settings Screen Creation (MCAPI)
         shell: pwsh
         run: |
-          $pkg = Get-ChildItem "$env:LOCALAPPDATA\.xmake\packages\l\levilamina" -Recurse -Filter "SettingsScreenController.h" | Select-Object -First 1
-          $ctrlDir = $pkg.DirectoryName
-          Write-Host "=== Matching Controller Headers ==="
-          Get-ChildItem $ctrlDir -File | Where-Object { $_.Name -match "Settings|ResourcePack|Texture|Global" } | ForEach-Object { Write-Host $_.Name }
-          foreach ($name in @("SettingsScreenController.h", "GeneralSettingsScreenController.h", "SettingsScreenControllerBase.h")) {
-            $f = Join-Path $ctrlDir $name
-            if (Test-Path $f) {
-              Write-Host "=== $name ==="
-              Select-String -Path $f -Pattern "MCAPI|MCNAPI|virtual|global|pack|tab|exit|menu|init|isInGame" | ForEach-Object { Write-Host "$($_.LineNumber): $($_.Line.Trim())" }
-            }
+          $root = Get-ChildItem "$env:LOCALAPPDATA\.xmake\packages\l\levilamina" -Recurse -Filter "SettingsScreenController.h" | Select-Object -First 1
+          $inc = (Get-Item $root.FullName).Directory.Parent.Parent.Parent.Parent.FullName
+          $files = Get-ChildItem $inc -Recurse -Include "SceneFactory.h","GlobalPauseScreenController.h","PauseScreenController.h","ResourcePacksScreenController.h","ClientInstanceScreenModel.h","MinecraftScreenModel.h" -ErrorAction SilentlyContinue
+          foreach ($f in $files) {
+            Write-Host "=== $($f.Name) ==="
+            Select-String -Path $f.FullName -Pattern "MCAPI.*(Setting|Resource|Global|Pack|Pause|Screen)" | ForEach-Object { Write-Host "$($_.LineNumber): $($_.Line.Trim())" }
           }
+
 
 
       - name: Build
