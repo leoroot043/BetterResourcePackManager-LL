@@ -8,10 +8,19 @@ on:
 
 jobs:
   build-client:
-    runs-on: windows-2022
+    runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Upgrade LLVM (clang-cl 22+)
+        shell: pwsh
+        run: |
+          choco upgrade llvm -y --no-progress
+          echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify clang-cl
+        run: clang-cl --version
 
       - name: Setup xmake
         uses: xmake-io/github-action-setup-xmake@v1
@@ -19,7 +28,7 @@ jobs:
       - name: Configure (LeviLamina Client 26.60.*)
         run: |
           xmake repo -u
-          xmake f -y -p windows -a x64 -m release --target_type=client
+          xmake f -y -vD -p windows -a x64 -m release --target_type=client
 
       - name: Build
         run: xmake -v
