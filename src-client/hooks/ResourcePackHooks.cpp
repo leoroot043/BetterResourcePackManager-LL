@@ -286,17 +286,20 @@ bool detourCanComposeFullStack(void* self) {
 }
 
 void detourHandleMenuExit(void* self) {
-    bool wasActive = gPackSettingsActive.exchange(false, std::memory_order_acq_rel);
+    bool wasActive = gPackSettingsActive.load(std::memory_order_acquire);
     if (gDebugLogging.load(std::memory_order_relaxed)) {
         ModLogger::getInstance().info(
-            std::string("[Hook] _handleMenuExitButton (packSettingsWasActive=") +
+            std::string("[Hook] _handleMenuExitButton (packSettingsActive=") +
             (wasActive ? "true" : "false") + ")"
         );
     }
 
+    // Keep gPackSettingsActive=true while the original exit handler commits the global stack
     if (gOrigHandleMenuExit) {
         gOrigHandleMenuExit(self);
     }
+
+    gPackSettingsActive.store(false, std::memory_order_release);
 
     if (wasActive && gHotReloadOnExit.load(std::memory_order_relaxed)) {
         triggerReloadDirect("settings exit");
@@ -461,11 +464,12 @@ void triggerReloadDirect(std::string_view reason) {
     }
     try {
         bool fullVanilla = gLastFullVanilla.load(std::memory_order_acquire);
-        log.info("Composing full pack stack (" + std::string(reason) + ")...");
+        log.info("Starting full resource pack reload (" + std::string(reason) + ")...");
+        game->_beginReloadingResources();
         mgr->_composeFullStack();
-        log.info("Reloading active resource packs (" + std::string(reason) + ")...");
         game->_onActiveResourcePacksChanged(*mgr, fullVanilla);
-        log.info("Resource pack reload completed (" + std::string(reason) + ").");
+        game->_finishReloadingResources(*mgr, fullVanilla);
+        log.info("Full resource pack reload completed (" + std::string(reason) + ").");
     } catch (std::exception const& e) {
         log.error(std::string("Reload failed: ") + e.what());
     } catch (...) {
