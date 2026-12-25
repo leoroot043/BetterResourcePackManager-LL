@@ -30,19 +30,21 @@ jobs:
           xmake repo -u
           xmake f -y -vD -p windows -a x64 -m release --target_type=client
 
-
-      - name: Inspect Settings Screen Creation (MCAPI)
+      - name: Dump reload headers
         shell: pwsh
         run: |
           $root = Get-ChildItem "$env:LOCALAPPDATA\.xmake\packages\l\levilamina" -Recurse -Filter "SettingsScreenController.h" | Select-Object -First 1
           $inc = (Get-Item $root.FullName).Directory.Parent.Parent.Parent.Parent.FullName
-          $files = Get-ChildItem $inc -Recurse -Include "SceneFactory.h","GlobalPauseScreenController.h","PauseScreenController.h","ResourcePacksScreenController.h","ClientInstanceScreenModel.h","MinecraftScreenModel.h" -ErrorAction SilentlyContinue
-          foreach ($f in $files) {
-            Write-Host "=== $($f.Name) ==="
-            Select-String -Path $f.FullName -Pattern "MCAPI.*(Setting|Resource|Global|Pack|Pause|Screen)" | ForEach-Object { Write-Host "$($_.LineNumber): $($_.Line.Trim())" }
+          Write-Host "=== _handleMenuExitButton & flags ==="
+          Get-ChildItem $inc -Recurse -Filter "*SettingsScreenController*.h" | Select-String -Pattern "handleMenuExit|mReloadTexturePacks|mIsGlobal" | ForEach-Object { Write-Host "$($_.Filename):$($_.LineNumber): $($_.Line.Trim())" }
+          Write-Host "=== SceneFactory / MinecraftGame / ResourcePackManager ==="
+          foreach ($name in @("SceneFactory.h","MinecraftGame.h","ResourcePackManager.h")) {
+            $f = Get-ChildItem $inc -Recurse -Filter $name | Select-Object -First 1
+            if ($f) {
+              Write-Host "--- $name ---"
+              Select-String -Path $f.FullName -Pattern "(MCAPI|virtual).*(Applying|Reload|reload|ActiveResourcePacks|GlobalStack|ResourcePack)" | ForEach-Object { Write-Host "$($_.LineNumber): $($_.Line.Trim())" }
+            }
           }
-
-
 
       - name: Build
         run: xmake -v
