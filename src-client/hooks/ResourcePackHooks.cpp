@@ -76,7 +76,7 @@ using GeneralSettingsCtorFn = void* (*)(
 );
 using IsPreGameFn           = bool (*)(void* self);
 using CanComposeFullStackFn = bool (*)(void* self);
-using HandleMenuExitFn      = void (*)(void* self);
+using HandleMenuExitFn      = uint32_t (*)(void* closure);
 
 GeneralSettingsCtorFn gOrigGeneralSettingsCtor = nullptr;
 IsPreGameFn           gOrigIsPreGame           = nullptr;
@@ -113,22 +113,6 @@ std::string formatBytes(uint8_t const* data, size_t count) {
         oss << std::setw(2) << static_cast<int>(data[i]);
     }
     return oss.str();
-}
-
-void dumpFunctionBytes(uintptr_t base, std::string const& rvaText, std::string_view label, size_t totalBytes) {
-    auto rva = parseRva(rvaText);
-    if (rva == 0) {
-        return;
-    }
-    auto const* addr = reinterpret_cast<uint8_t const*>(base + rva);
-    auto&       log  = ModLogger::getInstance();
-    for (size_t off = 0; off < totalBytes; off += 64) {
-        size_t chunk = (totalBytes - off < 64) ? (totalBytes - off) : 64;
-        std::ostringstream oss;
-        oss << "[Dump] " << label << "+0x" << std::uppercase << std::hex << off << ": "
-            << formatBytes(addr + off, chunk);
-        log.info(oss.str());
-    }
 }
 
 std::vector<uint8_t> parseHexBytes(std::string const& text) {
@@ -268,6 +252,8 @@ void* detourGeneralSettingsCtor(
     bool effGlobal = isGlobalSettings;
     bool effReload = reloadTexturePacksOnExit;
 
+    // Only intervene when opened IN-WORLD (isGlobalSettings == false).
+    // Leave Main Menu Settings (isGlobalSettings == true) untouched.
     if (!isGlobalSettings && gAllowInGameGlobalPacks.load(std::memory_order_relaxed)) {
         gPackSettingsActive.store(true, std::memory_order_seq_cst);
         effGlobal = true;
@@ -302,21 +288,42 @@ bool detourCanComposeFullStack(void* self) {
     return gOrigCanComposeFullStack ? gOrigCanComposeFullStack(self) : false;
 }
 
-void detourHandleMenuExit(void* self) {
+uint32_t detourHandleMenuExit(void* closure) {
     bool wasInWorldSettings = gPackSettingsActive.load(std::memory_order_acquire);
 
-    if (gDebugLogging.load(std::memory_order_relaxed)) {
+    if (wasInWorldSettings && closure && gHotReloadOnExit.load(std::memory_order_relaxed)) {
+        // Verified from 0x5177070 disassembly (1.26.60.5):
+        //   [closure + 0x8]       = SettingsScreenController*
+        //   [ctrl + 0x1089]       = mNavigateToMenuOnExit (leave 0 to stay in world)
+        //   [ctrl + 0x108A]       = mReloadTexturePacksOnExit (set 1 -> calls 0x51EDE60 on [ctrl + 0x14F8])
+        auto* settingsCtrl = *reinterpret_cast<uint8_t**>(reinterpret_cast<uint8_t*>(closure) + 0x8);
+        if (settingsCtrl) {
+            auto* navFlag    = settingsCtrl + 0x1089;
+            auto* reloadFlag = settingsCtrl + 0x108A;
+            auto* subCtrl    = *reinterpret_cast<void**>(settingsCtrl + 0x14F8);
+
+            if (gDebugLogging.load(std::memory_order_relaxed)) {
+                ModLogger::getInstance().info(
+                    "[Hook] _handleMenuExitButton (inWorld=true; nav=" + std::to_string(*navFlag) +
+                    ", reload=" + std::to_string(*reloadFlag) +
+                    ", subCtrl=" + (subCtrl ? "valid" : "null") + " -> setting reload=1)"
+                );
+            }
+
+            if (subCtrl) {
+                *reloadFlag = 1;
+            }
+        }
+    } else if (gDebugLogging.load(std::memory_order_relaxed)) {
         ModLogger::getInstance().info(
             std::string("[Hook] _handleMenuExitButton (inWorld=") +
-            (wasInWorldSettings ? "true" : "false") + ")"
+            (wasInWorldSettings ? "true" : "false") + ", untouched)"
         );
     }
 
-    if (gOrigHandleMenuExit) {
-        gOrigHandleMenuExit(self);
-    }
-
+    uint32_t res = gOrigHandleMenuExit ? gOrigHandleMenuExit(closure) : 0;
     gPackSettingsActive.store(false, std::memory_order_release);
+    return res;
 }
 
 #endif // _WIN32
@@ -405,9 +412,6 @@ void installHooks(Config const& config) {
 #ifdef _WIN32
     if (config.allowInGameGlobalPacks) {
         auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        if (config.debugLogging) {
-            dumpFunctionBytes(base, config.rvaHandleMenuExitButton, "_handleMenuExitButton", 256);
-        }
         installRvaHook(
             gSlotGeneralSettingsCtor,
             base,
