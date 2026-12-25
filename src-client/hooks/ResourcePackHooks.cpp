@@ -115,6 +115,22 @@ std::string formatBytes(uint8_t const* data, size_t count) {
     return oss.str();
 }
 
+void dumpFunctionBytes(uintptr_t base, std::string const& rvaText, std::string_view label, size_t totalBytes) {
+    auto rva = parseRva(rvaText);
+    if (rva == 0) {
+        return;
+    }
+    auto const* addr = reinterpret_cast<uint8_t const*>(base + rva);
+    auto&       log  = ModLogger::getInstance();
+    for (size_t off = 0; off < totalBytes; off += 64) {
+        size_t chunk = (totalBytes - off < 64) ? (totalBytes - off) : 64;
+        std::ostringstream oss;
+        oss << "[Dump] " << label << "+0x" << std::uppercase << std::hex << off << ": "
+            << formatBytes(addr + off, chunk);
+        log.info(oss.str());
+    }
+}
+
 std::vector<uint8_t> parseHexBytes(std::string const& text) {
     std::vector<uint8_t> out;
     std::string          cleaned;
@@ -252,8 +268,6 @@ void* detourGeneralSettingsCtor(
     bool effGlobal = isGlobalSettings;
     bool effReload = reloadTexturePacksOnExit;
 
-    // Only intervene when opened IN-WORLD (isGlobalSettings == false).
-    // Leave Main Menu Settings (isGlobalSettings == true) completely untouched.
     if (!isGlobalSettings && gAllowInGameGlobalPacks.load(std::memory_order_relaxed)) {
         gPackSettingsActive.store(true, std::memory_order_seq_cst);
         effGlobal = true;
@@ -298,16 +312,11 @@ void detourHandleMenuExit(void* self) {
         );
     }
 
-    // Keep gPackSettingsActive=true while Settings finishes closing
     if (gOrigHandleMenuExit) {
         gOrigHandleMenuExit(self);
     }
 
     gPackSettingsActive.store(false, std::memory_order_release);
-
-    if (wasInWorldSettings && gHotReloadOnExit.load(std::memory_order_relaxed)) {
-        triggerReloadDirect("in-world settings exit");
-    }
 }
 
 #endif // _WIN32
@@ -396,6 +405,9 @@ void installHooks(Config const& config) {
 #ifdef _WIN32
     if (config.allowInGameGlobalPacks) {
         auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        if (config.debugLogging) {
+            dumpFunctionBytes(base, config.rvaHandleMenuExitButton, "_handleMenuExitButton", 256);
+        }
         installRvaHook(
             gSlotGeneralSettingsCtor,
             base,
@@ -466,23 +478,9 @@ void triggerReloadDirect(std::string_view reason) {
         return;
     }
     try {
-        // Always use the CLIENT ResourcePackManager (not the integrated server's)
         auto& clientMgr = game->getResourcePackManager();
-        auto* cachedMgr = gPackManager.load(std::memory_order_acquire);
-        if (gDebugLogging.load(std::memory_order_relaxed)) {
-            log.info(
-                std::string("Client ResourcePackManager match=") +
-                ((&clientMgr == cachedMgr) ? "true" : "false (was server mgr!)")
-            );
-        }
-
-        log.info("Composing client pack stack (" + std::string(reason) + ")...");
         clientMgr._composeFullStack();
-
-        log.info("Calling virtual MinecraftGame::onActiveResourcePacksChanged (" + std::string(reason) + ")...");
         game->onActiveResourcePacksChanged(clientMgr);
-
-        log.info("Resource pack reload triggered (" + std::string(reason) + ").");
     } catch (std::exception const& e) {
         log.error(std::string("Reload failed: ") + e.what());
     } catch (...) {
