@@ -30,16 +30,6 @@
 #include "mc/resources/ResourcePackManager.h"
 #endif
 
-#if __has_include("mc/client/gui/screens/controllers/SettingsScreenController.h")
-#include "mc/client/gui/screens/controllers/SettingsScreenController.h"
-#define BRPM_HAS_SETTINGS_CTRL 1
-#elif __has_include("mc/client/gui/screens/SettingsScreenController.h")
-#include "mc/client/gui/screens/SettingsScreenController.h"
-#define BRPM_HAS_SETTINGS_CTRL 1
-#else
-#define BRPM_HAS_SETTINGS_CTRL 0
-#endif
-
 #if __has_include("mc/client/game/IClientInstance.h") && __has_include("mc/client/gui/GuiData.h")
 #include "mc/client/game/IClientInstance.h"
 #include "mc/client/gui/GuiData.h"
@@ -301,44 +291,23 @@ bool detourCanComposeFullStack(void* self) {
 void detourHandleMenuExit(void* self) {
     bool wasInWorldSettings = gPackSettingsActive.load(std::memory_order_acquire);
 
-#if BRPM_HAS_SETTINGS_CTRL
-    if (wasInWorldSettings && self && gHotReloadOnExit.load(std::memory_order_relaxed)) {
-        auto* ctrl      = reinterpret_cast<SettingsScreenController*>(self);
-        bool  origNav   = static_cast<bool>(ctrl->mNavigateToMenuOnExit);
-        bool  origGlob  = static_cast<bool>(ctrl->mIsGlobalSettingsScreen);
-        bool  origRel   = static_cast<bool>(ctrl->mReloadTexturePacksOnExit);
-
-        ctrl->mIsGlobalSettingsScreen   = true;
-        ctrl->mReloadTexturePacksOnExit = true;
-        ctrl->mNavigateToMenuOnExit     = false;
-
-        if (gDebugLogging.load(std::memory_order_relaxed)) {
-            ModLogger::getInstance().info(
-                std::string("[Hook] _handleMenuExitButton (inWorld=true; orig nav=") +
-                (origNav ? "true" : "false") + ", glob=" + (origGlob ? "true" : "false") +
-                ", reload=" + (origRel ? "true" : "false") + " -> forcing native reload)"
-            );
-        }
-    } else if (gDebugLogging.load(std::memory_order_relaxed)) {
+    if (gDebugLogging.load(std::memory_order_relaxed)) {
         ModLogger::getInstance().info(
             std::string("[Hook] _handleMenuExitButton (inWorld=") +
-            (wasInWorldSettings ? "true" : "false") + ", untouched)"
+            (wasInWorldSettings ? "true" : "false") + ")"
         );
     }
-#else
-    if (gDebugLogging.load(std::memory_order_relaxed)) {
-        ModLogger::getInstance().warn(
-            "[Hook] _handleMenuExitButton: SettingsScreenController.h not found at compile time."
-        );
-    }
-#endif
 
-    // Keep gPackSettingsActive=true while Minecraft's own exit handler triggers its native reload screen
+    // Keep gPackSettingsActive=true while Settings finishes closing
     if (gOrigHandleMenuExit) {
         gOrigHandleMenuExit(self);
     }
 
     gPackSettingsActive.store(false, std::memory_order_release);
+
+    if (wasInWorldSettings && gHotReloadOnExit.load(std::memory_order_relaxed)) {
+        triggerReloadDirect("in-world settings exit");
+    }
 }
 
 #endif // _WIN32
@@ -409,12 +378,6 @@ void installHooks(Config const& config) {
     gDebugLogging.store(config.debugLogging);
 
     auto& log = ModLogger::getInstance();
-
-#if BRPM_HAS_SETTINGS_CTRL
-    log.info("SettingsScreenController.h available: native exit reload enabled.");
-#else
-    log.warn("SettingsScreenController.h NOT found at compile time.");
-#endif
 
 #if defined(BRPM_ENABLE_GAME_HOOKS) && BRPM_ENABLE_GAME_HOOKS
     try {
@@ -494,9 +457,8 @@ void triggerReloadDirect(std::string_view reason) {
 
 #if defined(BRPM_ENABLE_GAME_HOOKS) && BRPM_ENABLE_GAME_HOOKS
     auto* game = gGame.load(std::memory_order_acquire);
-    auto* mgr  = gPackManager.load(std::memory_order_acquire);
-    if (!game || !mgr) {
-        log.warn("Reload skipped (" + std::string(reason) + "): MinecraftGame or ResourcePackManager not captured yet.");
+    if (!game) {
+        log.warn("Reload skipped (" + std::string(reason) + "): MinecraftGame not captured yet.");
         return;
     }
     if (gReloading.exchange(true)) {
@@ -504,12 +466,23 @@ void triggerReloadDirect(std::string_view reason) {
         return;
     }
     try {
-        bool fullVanilla = gLastFullVanilla.load(std::memory_order_acquire);
-        log.info("Composing full pack stack (" + std::string(reason) + ")...");
-        mgr->_composeFullStack();
-        log.info("Reloading active resource packs (" + std::string(reason) + ")...");
-        game->_onActiveResourcePacksChanged(*mgr, fullVanilla);
-        log.info("Resource pack reload completed (" + std::string(reason) + ").");
+        // Always use the CLIENT ResourcePackManager (not the integrated server's)
+        auto& clientMgr = game->getResourcePackManager();
+        auto* cachedMgr = gPackManager.load(std::memory_order_acquire);
+        if (gDebugLogging.load(std::memory_order_relaxed)) {
+            log.info(
+                std::string("Client ResourcePackManager match=") +
+                ((&clientMgr == cachedMgr) ? "true" : "false (was server mgr!)")
+            );
+        }
+
+        log.info("Composing client pack stack (" + std::string(reason) + ")...");
+        clientMgr._composeFullStack();
+
+        log.info("Calling virtual MinecraftGame::onActiveResourcePacksChanged (" + std::string(reason) + ")...");
+        game->onActiveResourcePacksChanged(clientMgr);
+
+        log.info("Resource pack reload triggered (" + std::string(reason) + ").");
     } catch (std::exception const& e) {
         log.error(std::string("Reload failed: ") + e.what());
     } catch (...) {
