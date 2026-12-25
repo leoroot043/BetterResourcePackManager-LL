@@ -464,12 +464,11 @@ void triggerReloadDirect(std::string_view reason) {
     }
     try {
         bool fullVanilla = gLastFullVanilla.load(std::memory_order_acquire);
-        log.info("Starting full resource pack reload (" + std::string(reason) + ")...");
-        game->_beginReloadingResources();
+        log.info("Composing full pack stack (" + std::string(reason) + ")...");
         mgr->_composeFullStack();
+        log.info("Reloading active resource packs (" + std::string(reason) + ")...");
         game->_onActiveResourcePacksChanged(*mgr, fullVanilla);
-        game->_finishReloadingResources(*mgr, fullVanilla);
-        log.info("Full resource pack reload completed (" + std::string(reason) + ").");
+        log.info("Resource pack reload completed (" + std::string(reason) + ").");
     } catch (std::exception const& e) {
         log.error(std::string("Reload failed: ") + e.what());
     } catch (...) {
