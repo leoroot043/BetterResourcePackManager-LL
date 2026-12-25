@@ -30,6 +30,16 @@
 #include "mc/resources/ResourcePackManager.h"
 #endif
 
+#if __has_include("mc/client/gui/screens/controllers/SettingsScreenController.h")
+#include "mc/client/gui/screens/controllers/SettingsScreenController.h"
+#define BRPM_HAS_SETTINGS_CTRL 1
+#elif __has_include("mc/client/gui/screens/SettingsScreenController.h")
+#include "mc/client/gui/screens/SettingsScreenController.h"
+#define BRPM_HAS_SETTINGS_CTRL 1
+#else
+#define BRPM_HAS_SETTINGS_CTRL 0
+#endif
+
 #if __has_include("mc/client/game/IClientInstance.h") && __has_include("mc/client/gui/GuiData.h")
 #include "mc/client/game/IClientInstance.h"
 #include "mc/client/gui/GuiData.h"
@@ -184,7 +194,6 @@ void applyGuardedNopPatch(uintptr_t base, Config const& config) {
     }
     auto* addr = reinterpret_cast<uint8_t*>(base + rva);
 
-    // Log current bytes in debug mode so they can be verified without modifying memory
     if (config.composeNopExpectedBytes.empty()) {
         if (config.debugLogging) {
             log.info(
@@ -253,10 +262,14 @@ void* detourGeneralSettingsCtor(
     bool effGlobal = isGlobalSettings;
     bool effReload = reloadTexturePacksOnExit;
 
-    if (gAllowInGameGlobalPacks.load(std::memory_order_relaxed)) {
+    // Only intervene when opened IN-WORLD (isGlobalSettings == false).
+    // Leave Main Menu Settings (isGlobalSettings == true) completely untouched.
+    if (!isGlobalSettings && gAllowInGameGlobalPacks.load(std::memory_order_relaxed)) {
         gPackSettingsActive.store(true, std::memory_order_seq_cst);
         effGlobal = true;
         effReload = gHotReloadOnExit.load(std::memory_order_relaxed);
+    } else {
+        gPackSettingsActive.store(false, std::memory_order_seq_cst);
     }
 
     if (gDebugLogging.load(std::memory_order_relaxed)) {
@@ -286,24 +299,46 @@ bool detourCanComposeFullStack(void* self) {
 }
 
 void detourHandleMenuExit(void* self) {
-    bool wasActive = gPackSettingsActive.load(std::memory_order_acquire);
-    if (gDebugLogging.load(std::memory_order_relaxed)) {
+    bool wasInWorldSettings = gPackSettingsActive.load(std::memory_order_acquire);
+
+#if BRPM_HAS_SETTINGS_CTRL
+    if (wasInWorldSettings && self && gHotReloadOnExit.load(std::memory_order_relaxed)) {
+        auto* ctrl      = reinterpret_cast<SettingsScreenController*>(self);
+        bool  origNav   = static_cast<bool>(ctrl->mNavigateToMenuOnExit);
+        bool  origGlob  = static_cast<bool>(ctrl->mIsGlobalSettingsScreen);
+        bool  origRel   = static_cast<bool>(ctrl->mReloadTexturePacksOnExit);
+
+        ctrl->mIsGlobalSettingsScreen   = true;
+        ctrl->mReloadTexturePacksOnExit = true;
+        ctrl->mNavigateToMenuOnExit     = false;
+
+        if (gDebugLogging.load(std::memory_order_relaxed)) {
+            ModLogger::getInstance().info(
+                std::string("[Hook] _handleMenuExitButton (inWorld=true; orig nav=") +
+                (origNav ? "true" : "false") + ", glob=" + (origGlob ? "true" : "false") +
+                ", reload=" + (origRel ? "true" : "false") + " -> forcing native reload)"
+            );
+        }
+    } else if (gDebugLogging.load(std::memory_order_relaxed)) {
         ModLogger::getInstance().info(
-            std::string("[Hook] _handleMenuExitButton (packSettingsActive=") +
-            (wasActive ? "true" : "false") + ")"
+            std::string("[Hook] _handleMenuExitButton (inWorld=") +
+            (wasInWorldSettings ? "true" : "false") + ", untouched)"
         );
     }
+#else
+    if (gDebugLogging.load(std::memory_order_relaxed)) {
+        ModLogger::getInstance().warn(
+            "[Hook] _handleMenuExitButton: SettingsScreenController.h not found at compile time."
+        );
+    }
+#endif
 
-    // Keep gPackSettingsActive=true while the original exit handler commits the global stack
+    // Keep gPackSettingsActive=true while Minecraft's own exit handler triggers its native reload screen
     if (gOrigHandleMenuExit) {
         gOrigHandleMenuExit(self);
     }
 
     gPackSettingsActive.store(false, std::memory_order_release);
-
-    if (wasActive && gHotReloadOnExit.load(std::memory_order_relaxed)) {
-        triggerReloadDirect("settings exit");
-    }
 }
 
 #endif // _WIN32
@@ -374,6 +409,12 @@ void installHooks(Config const& config) {
     gDebugLogging.store(config.debugLogging);
 
     auto& log = ModLogger::getInstance();
+
+#if BRPM_HAS_SETTINGS_CTRL
+    log.info("SettingsScreenController.h available: native exit reload enabled.");
+#else
+    log.warn("SettingsScreenController.h NOT found at compile time.");
+#endif
 
 #if defined(BRPM_ENABLE_GAME_HOOKS) && BRPM_ENABLE_GAME_HOOKS
     try {
